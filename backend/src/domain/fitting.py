@@ -27,11 +27,17 @@ def pairwise_squared(points: np.ndarray) -> np.ndarray:
     return np.einsum("ijk,ijk->ij", differences, differences)
 
 
-def fit(distances_squared: np.ndarray, clusters: int, bandwidth: float) -> SpectralFit:
+def gaussian_affinity(distances_squared: np.ndarray, bandwidth: float) -> np.ndarray:
+    """Symmetric Gaussian edge weights on the similarity graph, without self loops."""
     # Keep the graph connected across very distant operating regimes. The floor
     # limits affinity underflow while preserving the Gaussian weights near each node.
     affinity = np.exp(np.maximum(-distances_squared / (2.0 * bandwidth ** 2), -30.0))
     np.fill_diagonal(affinity, 0.0)
+    return affinity
+
+
+def fit(distances_squared: np.ndarray, clusters: int, bandwidth: float) -> SpectralFit:
+    affinity = gaussian_affinity(distances_squared, bandwidth)
     inverse_sqrt_degree = 1.0 / np.sqrt(affinity.sum(axis=1))
     normalized = inverse_sqrt_degree[:, None] * affinity * inverse_sqrt_degree[None, :]
     # Explicit symmetrization prevents multiplication order from choosing a triangle.

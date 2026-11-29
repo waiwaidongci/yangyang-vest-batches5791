@@ -12,6 +12,29 @@
 
 算法为 归一化谱聚类与晾晒排架。主要业务模块为归还批次、相似图、晾晒排架单。该任务只安排晾晒资源和顺序。设备检查仍由现场人员负责。
 
+## 签核后的补测重排
+
+排架单签核后仍会有晚到的补测读数。分析员在 `POST /api/runs/{run_id}/revise` 提交更正读数，生成一张新的重排清单；原签核单保持不变，也仍可下载。
+
+- **重算相似图**：用更正后的含水与干燥用时重建高斯相似图并做归一化谱切分，组数沿用原单的 `clusters`。新聚类按与原单成员重合最多的方式沿用原组号，避免读数微调就让组名漂移。
+- **已上架批次留原槽**：签核单上挂杆时间已过的波次（或 `hung_batch_ids` 明指的批次）视为已上架，保留原架区、波次号、槽位和挂杆时刻；同波仍只归一组，取原签核组号。该波按更正后的最慢一批才卸架，卸架后再等 `turnaround_buffer_min` 才腾架。
+- **重排余下波次**：从各架区实际可再用时刻起，按最早最晚开工时刻（latest start）依次排波，每波仍是同一组、整批上架、不超过架位容量。
+- **换组取舍**：余下批次可以换组，但只按“各交期档按时交付的件数”比较，先保最早一档再保下一档。各档交付件数相同时，优先让更正后相似图上亲近的批次同组；接近度按成对亲和权重计，不会因为简单并组而虚增。
+- **新清单内容**：每批带 `original_timing_group`、`revised_timing_group`、`recomputed_timing_group`、`rack_pinned`、`group_changed`；`group_changes` 列出所有换组批次，`delivery_shortfall` 按架区和各时点比较新旧清单累计交付件数，给出比原单少交的件数（`fewer_vest_count`）。
+- **幂等与追加**：同一组更正读数重复提交返回原重排单；不同读数会生成新的重排单，可逐次折叠晚到的补测记录。重排单也需 `POST /api/runs/{run_id}/review` 复核通过后才可正式导出 `items`、`group_changes`、`shortfall`。
+- **列表与导出**：`GET /api/runs/{run_id}/revisions` 列出某签核单的全部重排单（查阅账号只看已批准项）。
+
+```json
+POST /api/runs/1/revise
+{
+  "corrections": [{"batch_id": "VEST-WET-01", "estimated_dry_min": 300}],
+  "now_min": 485,
+  "hung_batch_ids": ["VEST-AM-01"]
+}
+```
+
+`now_min` 为台账当日相对 00:00 的分钟数；早于该时刻开始的签核波次视为已上架。`corrections` 中每条可只给 `estimated_dry_min`、只给 `wetness_pct`，或两者都给；同一批次只能有一条。
+
 ## 启动与接口
 
 业务入口为 FastAPI JSON 与 CSV。`/api/openapi.json` 提供接口契约，`/api/spec` 提供本项目列名、参数范围和请求示例参数。

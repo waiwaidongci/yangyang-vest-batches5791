@@ -25,7 +25,20 @@ def health(session: Db):
 
 @router.get('/spec')
 def project_spec():
-    return {**PROJECT, 'columns': COLUMNS, 'parameters': PARAMETERS, 'example_options': EXAMPLE_OPTIONS}
+    return {**PROJECT, 'columns': COLUMNS, 'parameters': PARAMETERS, 'example_options': EXAMPLE_OPTIONS,
+            'revision': {
+                'endpoint': 'POST /api/runs/{run_id}/revise',
+                'list_endpoint': 'GET /api/runs/{run_id}/revisions',
+                'requires': 'signed (approved) plan of the same dataset',
+                'correction_fields': ('batch_id', 'estimated_dry_min', 'wetness_pct'),
+                'request_fields': ('corrections', 'now_min', 'hung_batch_ids'),
+                'export_tables': ('items', 'metrics', 'group_changes', 'shortfall'),
+                'example': {
+                    'corrections': [{'batch_id': 'VEST-WET-01', 'estimated_dry_min': 300}],
+                    'now_min': 485,
+                    'hung_batch_ids': ['VEST-AM-01'],
+                },
+            }}
 
 
 @router.get('/audit')

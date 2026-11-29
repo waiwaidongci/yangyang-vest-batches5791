@@ -5,22 +5,33 @@ from .spec import RACK_BANKS
 
 
 def plan_rack_waves(
-    rows: list[VestBatch], groups: dict[str, str], capacities: dict[str, int], buffer_min: int
+    rows: list[VestBatch], groups: dict[str, str], capacities: dict[str, int], buffer_min: int,
+    *, frozen: dict[str, list[dict]] | None = None,
 ) -> list[dict]:
+    """Schedule waves per rack bank.
+
+    ``frozen`` carries already-racked waves by bank. Their items keep their wave,
+    slot and hang time; the bank is only reused after the slowest frozen member
+    unloads and the reset buffer elapses.
+    """
+    frozen = frozen or {}
     items = []
     for bank in RACK_BANKS:
         capacity = capacities[bank]
+        bank_frozen = sorted(frozen.get(bank, []), key=lambda item: item["batch_id"])
+        items.extend(bank_frozen)
+        frozen_ids = {item["batch_id"] for item in bank_frozen}
+        free_at = max((item["rack_available_min"] for item in bank_frozen), default=0)
+        wave = max((item["rack_wave"] for item in bank_frozen), default=0)
         pending = []
         for row in rows:
-            if row.rack_bank != bank:
+            if row.rack_bank != bank or row.batch_id in frozen_ids:
                 continue
             if row.vest_count > capacity:
                 items.append(_item(row, groups[row.batch_id], capacity))
             else:
                 pending.append(row)
 
-        free_at = 0
-        wave = 0
         while pending:
             start = max(free_at, min(row.returned_min for row in pending))
             ready = sorted(

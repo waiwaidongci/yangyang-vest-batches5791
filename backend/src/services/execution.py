@@ -5,9 +5,11 @@ from sqlalchemy import select, update
 
 from src.config.database import Session
 from src.constants.workflow import RunStatus
-from src.domain.evaluation import analyze
+from src.domain.evaluation import analyze, effective_options
 from src.domain.records import parse_rows
+from src.domain.revisions import Correction, revise
 from src.models.dataset import Dataset
+from src.models.plan_revision import PlanRevision
 from src.models.run import Run
 from src.services.audit import record
 
@@ -25,16 +27,53 @@ def claim():
             return None
         run.status = RunStatus.RUNNING
         dataset = session.get(Dataset, run.dataset_id)
+        revision = session.get(PlanRevision, run.id)
+        signed = session.get(Run, revision.signed_run_id) if revision else None
         record(session, 'run.started', run.id)
-        return run.id, dataset.rows, run.settings
+        job = {
+            'run_id': run.id,
+            'rows': dataset.rows,
+            'settings': run.settings,
+            'revision': None if revision is None else {
+                'signed_result': signed.result if signed else None,
+                'signed_label': signed.label if signed else None,
+                'corrections': revision.corrections,
+                'now_min': revision.now_min,
+                'hung_batch_ids': revision.hung_batch_ids,
+            },
+        }
+    return job
 
 
 def execute(job):
-    run_id, rows, settings = job
+    run_id = job['run_id']
     result = None
     error_message = None
     try:
-        result = analyze(parse_rows(rows), settings)
+        parsed = parse_rows(job['rows'])
+        revision = job.get('revision')
+        if revision is None:
+            result = analyze(parsed, job['settings'])
+        else:
+            if not revision['signed_result']:
+                raise ValueError('原签核单没有可用的排架结果')
+            corrections = [
+                Correction(
+                    batch_id=correction['batch_id'],
+                    estimated_dry_min=correction.get('estimated_dry_min'),
+                    wetness_pct=correction.get('wetness_pct'),
+                )
+                for correction in revision['corrections']
+            ]
+            result = revise(
+                parsed,
+                revision['signed_result'],
+                effective_options(job['settings']),
+                corrections,
+                now_min=revision['now_min'],
+                hung_batch_ids=revision['hung_batch_ids'] or (),
+            )
+            result['details']['signed_label'] = revision['signed_label']
         if not result['items']:
             raise ValueError('输入台账未生成可复核条目')
         json.dumps(result, ensure_ascii=False, allow_nan=False)

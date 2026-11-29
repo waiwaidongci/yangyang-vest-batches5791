@@ -5,7 +5,7 @@ from statistics import median
 import numpy as np
 
 from .decisions import plan_rack_waves
-from .fitting import fit, pairwise_squared, scaled_features
+from .fitting import fit, gaussian_affinity, pairwise_squared, scaled_features
 from .records import VestBatch
 from .spec import EXAMPLE_OPTIONS, FEATURE_SCALES, MAX_ROWS, MIN_ROWS, PARAMETERS, RACK_BANKS, SCHEDULING_NOTE
 
@@ -22,19 +22,15 @@ def analyze(rows: list[VestBatch], options: dict) -> dict:
     if (not isinstance(rows, list) or not MIN_ROWS <= len(rows) <= MAX_ROWS
             or any(not isinstance(row, VestBatch) for row in rows)):
         raise ValueError(f"expected between {MIN_ROWS} and {MAX_ROWS} parsed vest batches")
-    clusters = settings["clusters"]
-    if clusters >= len(rows):
-        raise ValueError("clusters must be smaller than the number of batches")
 
-    ordered = sorted(rows, key=lambda row: row.batch_id)
-    features = scaled_features(ordered)
-    if len(np.unique(features, axis=0)) < clusters:
-        raise ValueError("clusters must not exceed the number of distinct timing profiles")
-    distances_squared = pairwise_squared(features)
-    main = fit(distances_squared, clusters, settings["affinity_scale"])
-    silhouette = _silhouette(np.sqrt(distances_squared), main.labels)
-    stability = _stability(features, main.labels, clusters, settings["affinity_scale"])
-    groups, profiles = _describe_groups(ordered, main.labels, silhouette)
+    clustered = cluster_rows(rows, settings)
+    ordered = clustered["ordered"]
+    main = clustered["fit"]
+    silhouette = clustered["silhouette"]
+    stability = clustered["stability"]
+    profiles = clustered["profiles"]
+    groups = clustered["groups"]
+    clusters = settings["clusters"]
     capacities = {bank: settings[f"{bank}_rack_slots"] for bank in RACK_BANKS}
     items = plan_rack_waves(ordered, groups, capacities, settings["turnaround_buffer_min"])
     statuses = {
@@ -72,6 +68,38 @@ def analyze(rows: list[VestBatch], options: dict) -> dict:
             ),
         },
     }
+
+
+def cluster_rows(rows: list[VestBatch], settings: dict) -> dict:
+    """Build the similarity graph over the corrected readings and cut it into groups."""
+    clusters = settings["clusters"]
+    if clusters >= len(rows):
+        raise ValueError("clusters must be smaller than the number of batches")
+
+    ordered = sorted(rows, key=lambda row: row.batch_id)
+    features = scaled_features(ordered)
+    if len(np.unique(features, axis=0)) < clusters:
+        raise ValueError("clusters must not exceed the number of distinct timing profiles")
+    distances_squared = pairwise_squared(features)
+    main = fit(distances_squared, clusters, settings["affinity_scale"])
+    silhouette = _silhouette(np.sqrt(distances_squared), main.labels)
+    stability = _stability(features, main.labels, clusters, settings["affinity_scale"])
+    groups, profiles = _describe_groups(ordered, main.labels, silhouette)
+    return {
+        "ordered": ordered,
+        "feature_scales": FEATURE_SCALES.copy(),
+        "affinity": gaussian_affinity(distances_squared, settings["affinity_scale"]),
+        "fit": main,
+        "silhouette": silhouette,
+        "stability": stability,
+        "groups": groups,
+        "profiles": profiles,
+    }
+
+
+def effective_options(options: dict) -> dict[str, int | float]:
+    """Merge project defaults into caller options and validate every range."""
+    return _validated_options(options)
 
 
 def _validated_options(options: dict) -> dict[str, int | float]:

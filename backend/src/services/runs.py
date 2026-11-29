@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from src.constants.workflow import Decision, Role, RunStatus
 from src.domain.spec import PARAMETERS
+from src.models.plan_revision import PlanRevision
 from src.models.review import Review
 from src.models.run import Run
 from src.services.audit import record, utc_stamp
@@ -14,7 +15,9 @@ from src.services.queue import notify_worker
 
 def run_info(run, review):
     fields = ('id', 'label', 'dataset_id', 'created_at', 'status', 'settings')
-    return {**{key: getattr(run, key) for key in fields}, 'decision': review.decision if review else None}
+    revision = run.plan_revision
+    return {**{key: getattr(run, key) for key in fields}, 'decision': review.decision if review else None,
+            'signed_run_id': revision.signed_run_id if revision else None}
 
 
 def list_runs(session, actor):
@@ -59,4 +62,21 @@ def export_table(session, run_id, key, actor):
         rows = [{'metric': metric, 'value': value if type(value) in (int, float) else json.dumps(value, ensure_ascii=False)}
                 for metric, value in run.result['metrics'].items()]
         return {'key': key, 'columns': ['metric', 'value'], 'rows': rows}
+    if key in ('group_changes', 'shortfall'):
+        return _revision_table(run, key)
     raise LookupError('找不到结果表')
+
+
+def _revision_table(run, key):
+    result = run.result or {}
+    if 'group_changes' not in result:
+        raise LookupError('该运行不是更正重排清单')
+    if key == 'group_changes':
+        rows = result['group_changes']
+        columns = ['batch_id', 'original_timing_group', 'revised_timing_group',
+                   'recomputed_timing_group', 'rack_pinned', 'rack_bank', 'rack_wave', 'vest_count']
+    else:
+        rows = result['delivery_shortfall']
+        columns = ['rack_bank', 'at_min', 'original_delivered_vest_count',
+                   'revised_delivered_vest_count', 'fewer_vest_count', 'vest_delta']
+    return {'key': key, 'columns': columns, 'rows': [{column: row.get(column) for column in columns} for row in rows]}
